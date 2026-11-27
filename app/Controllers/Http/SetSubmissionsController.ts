@@ -156,8 +156,12 @@ export default class SetSubmissionsController extends BaseController {
   }
 
   public async show({ params, request }: HttpContextContract) {
-    const { includes = [] } = request.qs()
+    const { includes = [], excludes = [] } = request.qs()
     const requestedIncludes = Array.isArray(includes) ? includes : [includes]
+    const requestedExcludes = Array.isArray(excludes) ? excludes : [excludes]
+    const embedParticipation =
+      requestedIncludes.includes('participationImages') ||
+      !requestedExcludes.includes('participationImages')
 
     const submission = await SetSubmission.query()
       .where('uuid', params.id)
@@ -181,17 +185,15 @@ export default class SetSubmissionsController extends BaseController {
         query.orderBy('sortIndex')
       })
       /*
-       * Only embedded when asked for. A busy set carries thousands of
-       * contributions, each with its image and creator, which made this
-       * response several megabytes and dwarfed everything else on it.
-       * Use the paginated `/:id/participation` route instead.
+       * Existing clients still rely on this field. Clients using the paginated
+       * endpoint can opt out of the full embed with excludes[]=participationImages.
        */
-      .if(requestedIncludes.includes('participationImages'), (query) =>
+      .if(embedParticipation, (query) =>
         query.preload('participationImages', (participationQuery) => {
           participationQuery.whereNull('deletedAt')
           participationQuery.preload('image')
           participationQuery.preload('creator', (creatorQuery) => creatorQuery.preload('pfp'))
-          participationQuery.orderBy('createdAt', 'desc')
+          participationQuery.orderBy('createdAt', 'desc').orderBy('id', 'desc')
         }),
       )
       .firstOrFail()

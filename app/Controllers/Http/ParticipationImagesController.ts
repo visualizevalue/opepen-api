@@ -17,15 +17,34 @@ export default class ParticipationImagesController extends BaseController {
   /**
    * Contributions for a set, paginated.
    *
-   * Previously these were embedded in the set submission response in full,
-   * which meant every visitor downloaded every contribution before the page
-   * could paint. Filter by `filter[creatorAddress]` to page through a single
-   * artist's work.
+   * Filter by `filter[creatorAddress]` to page through one artist's work.
    */
   public async list({ params, request }: HttpContextContract) {
     const { page = 1, limit = 24, filter = {}, sort = '-createdAt' } = request.qs()
 
+    const pageNumber = this.paginationNumber(page, 'page', 1_000_000)
+    const pageSize = this.paginationNumber(limit, 'limit', 100)
+    if (sort !== 'createdAt' && sort !== '-createdAt') {
+      throw new BadRequest('sort must be createdAt or -createdAt')
+    }
+    if (
+      !filter ||
+      typeof filter !== 'object' ||
+      Array.isArray(filter) ||
+      Object.keys(filter).some((key) => key !== 'creatorAddress')
+    ) {
+      throw new BadRequest('Only filter[creatorAddress] is supported')
+    }
+    const address = filter.creatorAddress
+    if (
+      address !== undefined &&
+      (typeof address !== 'string' || !/^0x[0-9a-f]{40}$/i.test(address))
+    ) {
+      throw new BadRequest('filter[creatorAddress] must be an Ethereum address')
+    }
+
     const submission = await SetSubmission.query().where('uuid', params.id).firstOrFail()
+    const direction = sort === '-createdAt' ? 'desc' : 'asc'
 
     const query = ParticipationImage.query()
       .where('setSubmissionId', submission.id)
@@ -33,10 +52,30 @@ export default class ParticipationImagesController extends BaseController {
       .preload('image')
       .preload('creator', (creatorQuery) => creatorQuery.preload('pfp'))
 
-    await this.applyFilters(query, filter)
-    await this.applySorts(query, sort)
+    const creatorAddress = address?.toLowerCase()
+    if (creatorAddress) query.where('creatorAddress', creatorAddress)
 
-    return query.paginate(page, limit)
+    const result = await query
+      .orderBy('createdAt', direction)
+      .orderBy('id', direction)
+      .paginate(pageNumber, pageSize)
+
+    return result.baseUrl(request.url()).queryString({
+      limit: pageSize,
+      sort,
+      ...(creatorAddress ? { filter: { creatorAddress } } : {}),
+    })
+  }
+
+  private paginationNumber(value: unknown, name: string, max: number) {
+    if (
+      (typeof value !== 'string' && typeof value !== 'number') ||
+      !/^[1-9][0-9]*$/.test(String(value)) ||
+      Number(value) > max
+    ) {
+      throw new BadRequest(`${name} must be a positive integer no greater than ${max}`)
+    }
+    return Number(value)
   }
 
   /** Contribution and contributor counts, so a client can size a list without fetching it. */
