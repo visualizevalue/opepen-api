@@ -155,7 +155,14 @@ export default class SetSubmissionsController extends BaseController {
     return submission
   }
 
-  public async show({ params }: HttpContextContract) {
+  public async show({ params, request }: HttpContextContract) {
+    const { includes = [], excludes = [] } = request.qs()
+    const requestedIncludes = Array.isArray(includes) ? includes : [includes]
+    const requestedExcludes = Array.isArray(excludes) ? excludes : [excludes]
+    const embedParticipation =
+      requestedIncludes.includes('participationImages') ||
+      !requestedExcludes.includes('participationImages')
+
     const submission = await SetSubmission.query()
       .where('uuid', params.id)
       .preload('set')
@@ -177,12 +184,18 @@ export default class SetSubmissionsController extends BaseController {
         query.preload('cover')
         query.orderBy('sortIndex')
       })
-      .preload('participationImages', (query) => {
-        query.whereNull('deletedAt')
-        query.preload('image')
-        query.preload('creator', (creatorQuery) => creatorQuery.preload('pfp'))
-        query.orderBy('createdAt', 'desc')
-      })
+      /*
+       * Existing clients still rely on this field. Clients using the paginated
+       * endpoint can opt out of the full embed with excludes[]=participationImages.
+       */
+      .if(embedParticipation, (query) =>
+        query.preload('participationImages', (participationQuery) => {
+          participationQuery.whereNull('deletedAt')
+          participationQuery.preload('image')
+          participationQuery.preload('creator', (creatorQuery) => creatorQuery.preload('pfp'))
+          participationQuery.orderBy('createdAt', 'desc').orderBy('id', 'desc')
+        }),
+      )
       .firstOrFail()
     // TODO: Implement rich content links
     // .preload('richContentLinks', query => {

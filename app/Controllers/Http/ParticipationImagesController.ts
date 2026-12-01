@@ -14,6 +14,86 @@ import InvalidInput from 'App/Exceptions/InvalidInput'
 import { selectedImageIds } from 'App/Helpers/coCreatorAttribution'
 
 export default class ParticipationImagesController extends BaseController {
+  /**
+   * Contributions for a set, paginated.
+   *
+   * Filter by `filter[creatorAddress]` to page through one artist's work.
+   */
+  public async list({ params, request }: HttpContextContract) {
+    const { page = 1, limit = 24, filter = {}, sort = '-createdAt' } = request.qs()
+
+    const pageNumber = this.paginationNumber(page, 'page', 1_000_000)
+    const pageSize = this.paginationNumber(limit, 'limit', 100)
+    if (sort !== 'createdAt' && sort !== '-createdAt') {
+      throw new BadRequest('sort must be createdAt or -createdAt')
+    }
+    if (
+      !filter ||
+      typeof filter !== 'object' ||
+      Array.isArray(filter) ||
+      Object.keys(filter).some((key) => key !== 'creatorAddress')
+    ) {
+      throw new BadRequest('Only filter[creatorAddress] is supported')
+    }
+    const address = filter.creatorAddress
+    if (
+      address !== undefined &&
+      (typeof address !== 'string' || !/^0x[0-9a-f]{40}$/i.test(address))
+    ) {
+      throw new BadRequest('filter[creatorAddress] must be an Ethereum address')
+    }
+
+    const submission = await SetSubmission.query().where('uuid', params.id).firstOrFail()
+    const direction = sort === '-createdAt' ? 'desc' : 'asc'
+
+    const query = ParticipationImage.query()
+      .where('setSubmissionId', submission.id)
+      .whereNull('deletedAt')
+      .preload('image')
+      .preload('creator', (creatorQuery) => creatorQuery.preload('pfp'))
+
+    const creatorAddress = address?.toLowerCase()
+    if (creatorAddress) query.where('creatorAddress', creatorAddress)
+
+    const result = await query
+      .orderBy('createdAt', direction)
+      .orderBy('id', direction)
+      .paginate(pageNumber, pageSize)
+
+    return result.baseUrl(request.url()).queryString({
+      limit: pageSize,
+      sort,
+      ...(creatorAddress ? { filter: { creatorAddress } } : {}),
+    })
+  }
+
+  private paginationNumber(value: unknown, name: string, max: number) {
+    if (
+      (typeof value !== 'string' && typeof value !== 'number') ||
+      !/^[1-9][0-9]*$/.test(String(value)) ||
+      Number(value) > max
+    ) {
+      throw new BadRequest(`${name} must be a positive integer no greater than ${max}`)
+    }
+    return Number(value)
+  }
+
+  /** Contribution and contributor counts, so a client can size a list without fetching it. */
+  public async stats({ params }: HttpContextContract) {
+    const submission = await SetSubmission.query().where('uuid', params.id).firstOrFail()
+
+    const [contributions] = await Database.from('participation_images')
+      .where('set_submission_id', submission.id)
+      .whereNull('deleted_at')
+      .count('* as total')
+      .countDistinct('creator_address as contributors')
+
+    return {
+      contributions: Number(contributions.total),
+      contributors: Number(contributions.contributors),
+    }
+  }
+
   public async store({ request, session }: HttpContextContract) {
     const address = session.get('siwe')?.address?.toLowerCase()
     if (!address) throw new NotAuthenticated()
